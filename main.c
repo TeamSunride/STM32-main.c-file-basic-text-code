@@ -33,10 +33,33 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 
+#define PIN_LOAD			ARM_switch_GPIO_Port, ARM_swtich_Pin
+#define LED_ARM  			ARM_LED_GPIO_Port, ARM_LED_Pin
+#define LED_WARN			WARN_LED_GPIO_Port, WARN_LED_Pin
+#define LED_POWER			Power_LED_GPIO_Port, Power_LED_Pin
+#define PIN_POWER_GOOD		Power_Good_GPIO_Port, Power_Good_Pin
+#define PIN_RADIO_CS		Radio_CS_GPIO_Port, Radio_CS_Pin
+#define PIN_RADIO_RESET 	Radio_NRST_GPIO_Port, Radio_NRST_Pin
+#define PIN_RADIO_BUSY		Radio_INT_GPIO_Port, Radio_INT_Pin
+#define PIN_RADIO_EVENT		Radio_DIO1_GPIO_Port, Radio_DIO1_Pin
+#define PIN_TX_ENABLE		Radio_DIO4_GPIO_Port, Radio_DIO4_Pin
+#define PIN_RX_ENABLE		Radio_DIO5_GPIO_Port, Radio_DIO5_Pin
+
+#define KEY					0x5A
+#define TX_POWER			14
+#define HANDSHAKE_TIME		5000
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
 /* USER CODE BEGIN PM */
+
+#define HIGH	GPIO_PIN_SET
+#define LOW		GPIO_PIN_RESET
+#define millis()					HAL_GetTick()
+#define delay(ms)					HAL_Delay(ms)
+#define digitalWrite(pin, value)	HAL_GPIO_WritePin(pin, value)
+#define digitalRead(pin)			HAL_GPIO_ReadPin(pin)
 
 /* USER CODE END PM */
 
@@ -48,7 +71,13 @@ SPI_HandleTypeDef hspi2;
 PCD_HandleTypeDef hpcd_USB_DRD_FS;
 
 /* USER CODE BEGIN PV */
-
+int      state = DISARMED;
+uint32_t wait_start = 0;
+int      channel = 0;
+uint32_t channel_hz[3] = { 868100000, 868300000, 868500000 };
+uint16_t voltage_mV = 0;
+uint16_t current_mA = 0;
+int      radio_ok = 1;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -65,6 +94,73 @@ static void MX_USB_PCD_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+/*Functions for Pangolin*/
+/*This specific function reads from the radio confirming that it is busy*/
+/*if the radio is busy it means its not ready to receive a command yet*/
+void radio_wait(void)
+{
+	uint32_t start = millis()	;
+	while(digitalRead(PIN_RADIO_BUSY) == HIGH)
+	{
+		/*if the radio is on for longer than 100ms it reads as faulty and flashes the led for confirmation*/
+		if(millis() - start > 100)
+		{
+			radio_ok = 0;
+			digitalWrite(LED_POWER, HIGH);
+			delay(1000);
+			digitalWrite(LED_POWER, LOW);
+			delay(1000);
+			digitalWrite(LED_POWER, HIGH);
+			delay(1000);
+			digitalWrite(LED_POWER, LOW);
+			return;
+		}
+
+	}
+
+}
+
+/*This function performs the radio spi, sends and receives data*/
+void radio_spi(uint8_t *tx, uint8_t *rx, int length) /*tx's data to transfer rx's memory to store the data length = how many bytes to transfer*/
+{
+	radio_wait();
+	digitalWrite(PIN_RADIO_CS, LOW);/* for spi the device is usually selected by setting its pin to LOW*/
+	HAL_SPI_TransmitReceive(&hspi2, tx, rx, length, 100);
+	digitalWrite(PIN_RADIO_CS, HIGH); /*HIGH = finished communicating with you for now after transfer */
+	/*Flash the WARN LED to confirm radio_spi has run*/
+	delay(2000);
+	digitalWrite(LED_POWER, HIGH);
+	delay(1000);
+	digitalWrite(LED_POWER, LOW);
+}
+
+void radio_write(uint8_t*tx, int length)
+{
+	/*prepares the receive buffer and then calls radio_spi() to do the actual communication.*/
+	uint8_t rx[32];
+	radio_spi(tx, rx, length);
+
+}
+
+void radio_clear_events(void)
+{
+
+
+
+}
+
+void radio_listen(void)
+{
+
+
+}
+
+void radio_set_packet (int length)
+{
+
+
+
+}
 /* USER CODE END 0 */
 
 /**
@@ -103,6 +199,8 @@ int main(void)
   MX_USBX_Device_Init();
   /* USER CODE BEGIN 2 */
 
+
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -111,11 +209,9 @@ int main(void)
   {
     /* USER CODE END WHILE */
 
-	  HAL_GPIO_WritePin(ARM_LED_GPIO_Port, ARM_LED_Pin, GPIO_PIN_SET);
-	  HAL_Delay(1000);
-	  HAL_GPIO_WritePin(ARM_LED_GPIO_Port, ARM_LED_Pin, GPIO_PIN_RESET);
 
     /* USER CODE BEGIN 3 */
+
   }
   /* USER CODE END 3 */
 }
