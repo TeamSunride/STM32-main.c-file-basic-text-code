@@ -134,7 +134,7 @@ void radio_spi(uint8_t *tx, uint8_t *rx, int length) /*tx's data to transfer rx'
 	digitalWrite(LED_POWER, LOW);
 }
 
-void radio_write(uint8_t*tx, int length)
+void radio_write(uint8_t *tx, int length)
 {
 	/*prepares the receive buffer and then calls radio_spi() to do the actual communication.*/
 	uint8_t rx[32];
@@ -145,22 +145,105 @@ void radio_write(uint8_t*tx, int length)
 void radio_clear_events(void)
 {
 
-
+	uint8_t cmd[] = { 0x02, 0xFF, 0xFF };
+	radio_write(cmd, 3);
 
 }
 
 void radio_listen(void)
 {
-
+	uint8_t cmd[] = { 0x82, 0xFF, 0xFF, 0xFF };
+    digitalWrite(PIN_TX_ENABLE, LOW);
+    digitalWrite(PIN_RX_ENABLE, HIGH);
+    radio_write(cmd, 4);
 
 }
 
 void radio_set_packet (int length)
 {
-
-
+	uint8_t cmd[] = { 0x8C, 0x00, 0x08, 0x00, length, 0x01, 0x00 };
+    radio_write(cmd, 7);
 
 }
+
+void radio_set_channel(int n)
+{
+    uint8_t standby[] = { 0x80, 0x00 };
+    uint32_t f = (uint32_t)(channel_hz[n] * 1.048576);
+    uint8_t freq[] = { 0x86, f >> 24, f >> 16, f >> 8, f };
+
+	radio_write(standby, 2);
+    radio_write(freq, 5);
+    radio_listen();
+}
+
+
+void radio_setup(void)
+{
+    uint8_t standby[] = { 0x80, 0x00 };
+    uint8_t lora[]    = { 0x8A, 0x01 };
+    uint8_t calib[]   = { 0x98, 0xD7, 0xDB };
+    uint8_t power1[]  = { 0x95, 0x04, 0x07, 0x00, 0x01 };
+    uint8_t power2[]  = { 0x8E, TX_POWER, 0x04 };
+    uint8_t buffer[]  = { 0x8F, 0x00, 0x00 };
+    uint8_t speed[]   = { 0x8B, 0x09, 0x04, 0x01, 0x00 };
+    uint8_t events[]  = { 0x08, 0x02, 0x43, 0x02, 0x43, 0x00, 0x00, 0x00, 0x00 };
+
+    radio_ok = 1;
+    digitalWrite(PIN_RADIO_CS, HIGH);
+
+    digitalWrite(PIN_RADIO_RESET, LOW);
+    delay(10);
+    digitalWrite(PIN_RADIO_RESET, HIGH);
+    delay(20);
+
+    radio_write(standby, 2);
+    radio_write(lora, 2);
+    radio_write(calib, 3);
+    radio_write(power1, 5);
+    radio_write(power2, 3);
+    radio_write(buffer, 3);
+    radio_write(speed, 5);
+    radio_write(events, 9);
+    radio_set_packet(2);
+    radio_clear_events();
+    radio_set_channel(channel);
+}
+
+
+void radio_send(uint8_t *data, int length)
+{
+    uint8_t standby[] = { 0x80, 0x00 };
+    uint8_t cmd[16];
+    uint8_t send_it[] = { 0x83, 0x00, 0x00, 0x00 };
+    uint32_t start;
+    int i;
+
+    radio_write(standby, 2);
+    radio_set_packet(length);
+
+    cmd[0] = 0x0E;
+    cmd[1] = 0x00;
+    for (i = 0; i < length; i++)
+    {
+        cmd[2 + i] = data[i];
+    }
+    radio_write(cmd, length + 2);
+
+    digitalWrite(PIN_RX_ENABLE, LOW);
+    digitalWrite(PIN_TX_ENABLE, HIGH);
+    radio_write(send_it, 4);
+
+    start = millis();
+    while (digitalRead(PIN_RADIO_EVENT) == LOW && millis() - start < 1000)
+    {
+    }
+    radio_clear_events();
+    radio_listen();
+}
+
+
+
 /* USER CODE END 0 */
 
 /**
