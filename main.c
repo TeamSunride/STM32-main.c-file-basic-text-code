@@ -242,6 +242,179 @@ void radio_send(uint8_t *data, int length)
     radio_listen();
 }
 
+char radio_receive(void)
+{
+    uint8_t tx[6] = { 0 };
+    uint8_t rx[6] = { 0 };
+    int events;
+    int start;
+
+    if (digitalRead(PIN_RADIO_EVENT) == LOW)
+    {
+        return 0;
+    }
+
+    tx[0] = 0x12;
+    radio_spi(tx, rx, 4);
+    events = (rx[2] << 8) | rx[3];
+    radio_clear_events();
+
+    if ((events & 0x0002) == 0) return 0;
+    if ((events & 0x0040) != 0) return 0;
+
+    tx[0] = 0x13;
+    radio_spi(tx, rx, 4);
+    if (rx[2] != 2) return 0;
+    start = rx[3];
+
+    tx[0] = 0x1E;
+    tx[1] = start;
+    radio_spi(tx, rx, 5);
+
+    if (rx[3] != KEY) return 0;
+    return rx[4];
+}
+
+void read_sensors(void)
+{
+    uint32_t raw_voltage;
+    uint32_t raw_current;
+    int current_pin_mV;
+    int amps_mA;
+
+    HAL_ADC_Start(&hadc1);
+    HAL_ADC_PollForConversion(&hadc1, 10);
+    raw_voltage = HAL_ADC_GetValue(&hadc1);
+    HAL_ADC_PollForConversion(&hadc1, 10);
+    raw_current = HAL_ADC_GetValue(&hadc1);
+    HAL_ADC_Stop(&hadc1);
+
+    voltage_mV = (raw_voltage * 3300 / 4095) * 5;
+
+    current_pin_mV = raw_current * 3300 / 4095;
+    amps_mA = (current_pin_mV - 1650) * 20;
+    if (amps_mA < 0)
+    {
+        amps_mA = 0;
+    }
+    current_mA = amps_mA;
+}
+
+
+void send_status(void)
+{
+    uint8_t packet[7];
+
+    packet[0] = KEY;
+    packet[1] = state;
+    packet[2] = voltage_mV >> 8;
+    packet[3] = voltage_mV & 0xFF;
+    packet[4] = current_mA >> 8;
+    packet[5] = current_mA & 0xFF;
+    packet[6] = channel;
+    radio_send(packet, 7);
+}
+
+
+void setup(void)
+{
+    HAL_ADCEx_Calibration_Start(&hadc1);
+    digitalWrite(LED_POWER, HIGH);
+    digitalWrite(PIN_LOAD, LOW);
+    radio_setup();
+}
+
+void loop(void)
+{
+    char command = radio_receive();
+    read_sensors();
+
+    if (command == 'S')
+    {
+        send_status();
+    }
+
+    switch (state)
+    {
+    case DISARMED:
+        if (command == 'A')
+        {
+            state = ARM_PENDING;
+            wait_start = millis();
+            send_status();
+        }
+        if (command == '1' || command == '2' || command == '3')
+        {
+            channel = command - '1';
+            radio_set_channel(channel);
+            send_status();
+        }
+        break;
+
+    case ARM_PENDING:
+        digitalWrite(LED_ARM, (millis() / 200) % 2);
+        if (command == 'C')
+        {
+            state = ARMED;
+            digitalWrite(PIN_LOAD, HIGH);
+            digitalWrite(LED_ARM, HIGH);
+            send_status();
+        }
+        else if (command == 'A')
+        {
+            send_status();
+        }
+        else if (millis() - wait_start > HANDSHAKE_TIME)
+        {
+            state = DISARMED;
+            digitalWrite(LED_ARM, LOW);
+        }
+        break;
+
+    case ARMED:
+        if (command == 'D')
+        {
+            state = DISARM_PENDING;
+            wait_start = millis();
+            send_status();
+        }
+        break;
+
+    case DISARM_PENDING:
+        digitalWrite(LED_ARM, (millis() / 200) % 2);
+        if (command == 'C')
+        {
+            state = DISARMED;
+            digitalWrite(PIN_LOAD, LOW);
+            digitalWrite(LED_ARM, LOW);
+            send_status();
+        }
+        else if (command == 'D')
+        {
+            send_status();
+        }
+        else if (millis() - wait_start > HANDSHAKE_TIME)
+        {
+            state = ARMED;
+            digitalWrite(LED_ARM, HIGH);
+        }
+        break;
+    }
+
+    if (radio_ok == 1 && digitalRead(PIN_POWER_GOOD) == HIGH)
+    {
+        digitalWrite(LED_WARN, LOW);
+    }
+    else
+    {
+        digitalWrite(LED_WARN, HIGH);
+    }
+}
+
+
+
+
+
 
 
 /* USER CODE END 0 */
@@ -282,7 +455,7 @@ int main(void)
   MX_USBX_Device_Init();
   /* USER CODE BEGIN 2 */
 
-
+  setup();
 
   /* USER CODE END 2 */
 
@@ -294,7 +467,7 @@ int main(void)
 
 
     /* USER CODE BEGIN 3 */
-
+    loop();
   }
   /* USER CODE END 3 */
 }
