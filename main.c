@@ -141,7 +141,12 @@ void radio_write(uint8_t *tx, int length)
 	radio_spi(tx, rx, length);
 
 }
-
+/*
+ * radio_clear_events
+ * The radio raises a flag when something happens (a message arrived, a
+ * message finished sending). This wipes all those flags so the radio is
+ * ready to report the next event. Think of it as clearing a notification.
+ */
 void radio_clear_events(void)
 {
 
@@ -149,7 +154,12 @@ void radio_clear_events(void)
 	radio_write(cmd, 3);
 
 }
-
+/*
+ * radio_listen
+ * Puts the radio into "listening" mode so it can receive messages.
+ * It flips the antenna switch to the receiving side, then tells the radio
+ * to keep listening with no time limit.
+ */
 void radio_listen(void)
 {
 	uint8_t cmd[] = { 0x82, 0xFF, 0xFF, 0xFF };
@@ -158,6 +168,13 @@ void radio_listen(void)
     radio_write(cmd, 4);
 
 }
+/*
+ * radio_set_packet
+ * Tells the radio how long the next message will be (in bytes), plus a few
+ * standard message settings. Messages we receive are 2 bytes long and the
+ * status messages we send are 7 bytes long, so this is called to switch
+ * between the two.
+ */
 
 void radio_set_packet (int length)
 {
@@ -165,7 +182,14 @@ void radio_set_packet (int length)
     radio_write(cmd, 7);
 
 }
-
+/*
+ * radio_set_channel
+ * Changes the radio to one of three frequencies (868.1, 868.3 or 868.5 MHz),
+ * like changing the station on a walkie-talkie. The ground station has to
+ * be on the same channel to be heard. It converts the frequency into the
+ * number format the radio understands, sets it, and then starts listening
+ * again.
+ */
 void radio_set_channel(int n)
 {
     uint8_t standby[] = { 0x80, 0x00 };
@@ -177,7 +201,14 @@ void radio_set_channel(int n)
     radio_listen();
 }
 
-
+/*
+ * radio_setup
+ * Gets the radio ready for use. Run this once when the board powers on.
+ * It restarts the radio chip, then sends it a series of settings: radio
+ * type, transmit power, how fast and how far to send, and which events
+ * should alert us. At the end it picks the starting channel and begins
+ * listening.
+ */
 void radio_setup(void)
 {
     uint8_t standby[] = { 0x80, 0x00 };
@@ -210,7 +241,15 @@ void radio_setup(void)
     radio_set_channel(channel);
 }
 
-
+/*
+ * radio_send
+ * Sends a message over the radio.
+ * It puts the radio in a resting state, loads the message into the radio's
+ * memory, switches the antenna to sending, and tells it to transmit. Then
+ * it waits (up to 1 second) for the radio to say "done", clears that
+ * notification, and goes back to listening.
+ * Messages can be at most 14 bytes long.
+ */
 void radio_send(uint8_t *data, int length)
 {
     uint8_t standby[] = { 0x80, 0x00 };
@@ -241,7 +280,17 @@ void radio_send(uint8_t *data, int length)
     radio_clear_events();
     radio_listen();
 }
-
+/*
+ * radio_receive
+ * Checks whether a command has arrived and, if so, returns it as a single
+ * letter such as 'A' (arm), 'D' (disarm), 'C' (confirm) or 'S' (send
+ * status). If nothing valid arrived it returns 0.
+ *
+ * It rejects a message if it is damaged, the wrong length, or doesn't start
+ * with our secret code number (KEY). That way the board ignores random radio
+ * noise and other people's transmissions. Only the letter after the KEY is
+ * returned.
+ */
 char radio_receive(void)
 {
     uint8_t tx[6] = { 0 };
@@ -275,6 +324,22 @@ char radio_receive(void)
     return rx[4];
 }
 
+
+/*
+ * read_sensors
+ * Measures the battery voltage and the electrical current flowing out, and
+ * saves them in millivolts (voltage_mV) and milliamps (current_mA).
+ *
+ * The chip can only measure up to 3.3 V, so the board shrinks the battery
+ * voltage down first. The "x 5" here scales the reading back up to the real
+ * battery voltage. The current reading is similar: the sensor outputs about
+ * 1.65 V when there is no current, so we subtract that and scale the rest.
+ * If the result is below zero we call it zero.
+ *
+ * The numbers 5, 1650 and 20 depend on the circuit design, so check them
+ * against the schematic.
+ */
+
 void read_sensors(void)
 {
     uint32_t raw_voltage;
@@ -300,7 +365,17 @@ void read_sensors(void)
     current_mA = amps_mA;
 }
 
-
+/*
+ * send_status
+ * Radios a status report back to the ground station. The report is 7 bytes:
+ *   1. the secret KEY
+ *   2. the current state (disarmed, arming, armed, disarming)
+ *   3-4. battery voltage
+ *   5-6. current
+ *   7. which radio channel we are on
+ * Voltage and current are bigger than one byte, so each is split into a
+ * "high" half and a "low" half.
+ */
 void send_status(void)
 {
     uint8_t packet[7];
@@ -315,6 +390,12 @@ void send_status(void)
     radio_send(packet, 7);
 }
 
+/*
+ * setup
+ * Runs once when the board powers on. It calibrates the measuring circuit,
+ * turns on the power light, makes sure the output starts OFF (the safe
+ * state), and sets up the radio.
+ */
 
 void setup(void)
 {
@@ -323,6 +404,41 @@ void setup(void)
     digitalWrite(PIN_LOAD, LOW);
     radio_setup();
 }
+
+
+/*
+ * loop
+ * The main routine. It repeats forever and is the "brain" of the board.
+ * Each time round it:
+ *   1. checks whether a radio command has arrived
+ *   2. measures voltage and current
+ *   3. sends a status report if the command was 'S'
+ *   4. acts on the command depending on the current state (below)
+ *   5. updates the warning light
+ *
+ * The four states work like a safety lock:
+ *
+ *   DISARMED (output off)
+ *     'A' = start arming, moves to ARM_PENDING.
+ *     '1', '2' or '3' = change radio channel.
+ *
+ *   ARM_PENDING (waiting for confirmation, arm light blinks)
+ *     'C' = confirmed: output switches ON and we are ARMED.
+ *     No 'C' within 5 seconds = give up and go back to DISARMED.
+ *
+ *   ARMED (output on, arm light solid)
+ *     'D' = start disarming, moves to DISARM_PENDING.
+ *
+ *   DISARM_PENDING (waiting for confirmation, arm light blinks)
+ *     'C' = confirmed: output switches OFF and we are DISARMED.
+ *     No 'C' within 5 seconds = give up and go back to ARMED.
+ *
+ * Whenever the state changes, a status report is sent so the operator
+ * can see it worked.
+ *
+ * The warning light is on if the radio has failed or the power supply is
+ * not good, and off when everything is fine.
+ */
 
 void loop(void)
 {
